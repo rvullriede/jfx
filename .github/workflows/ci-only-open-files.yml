@@ -1,0 +1,79 @@
+# CI-only check of the macOS open-files fix. Never part of a PR.
+name: CI-only open-files probe
+
+on:
+  push:
+    branches:
+      - 'ci/open-files-*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  open_files_probe:
+    name: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            boot_jdk_filename: "jdk-26.0.2_macos-aarch64_bin.tar.gz"
+            boot_jdk_url: "https://download.oracle.com/java/26/archive/jdk-26.0.2_macos-aarch64_bin.tar.gz"
+            xcode: "/Applications/Xcode_26.6.app"
+          - runner: macos-15-intel
+            boot_jdk_filename: "jdk-26.0.2_macos-x64_bin.tar.gz"
+            boot_jdk_url: "https://download.oracle.com/java/26/archive/jdk-26.0.2_macos-x64_bin.tar.gz"
+            xcode: "/Applications/Xcode_26.3.0.app"
+    env:
+      BOOT_JDK_VERSION: "26.0.2"
+
+    steps:
+      - name: Checkout the source
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          path: jfx
+
+      - name: Download boot JDK
+        env:
+          BOOT_JDK_FILENAME: ${{ matrix.boot_jdk_filename }}
+          BOOT_JDK_URL: ${{ matrix.boot_jdk_url }}
+        run: |
+          set -x
+          mkdir -p "${HOME}/bootjdk"
+          wget -O "${HOME}/bootjdk/${BOOT_JDK_FILENAME}" "${BOOT_JDK_URL}"
+          tar -xf "${HOME}/bootjdk/${BOOT_JDK_FILENAME}" -C "${HOME}/bootjdk"
+
+      - name: Setup environment
+        env:
+          XCODE: ${{ matrix.xcode }}
+        run: |
+          set -x
+          export JAVA_HOME="${HOME}/bootjdk/jdk-${BOOT_JDK_VERSION}.jdk/Contents/Home"
+          echo "JAVA_HOME=${JAVA_HOME}" >> "${GITHUB_ENV}"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          java -version
+          ant -version
+          sudo xcode-select --switch "${XCODE}/Contents/Developer"
+          xcodebuild -downloadComponent metalToolchain
+          xcodebuild -version
+
+      - name: Build JavaFX SDK
+        working-directory: jfx
+        run: |
+          set -x
+          export PATH="$JAVA_HOME/bin:$PATH"
+          bash gradlew -version
+          bash gradlew --info -PCOMPILE_WEBKIT=false -PCOMPILE_MEDIA=false sdk
+
+      - name: Run the manual test from its README
+        env:
+          # The fix branch must pass the test, the master branch must not.
+          EXPECT: ${{ github.ref_name == 'ci/open-files-fix' && 'expect-pass' || 'expect-no-pass' }}
+        run: bash jfx/.github/ci-only-open-files/run-readme.sh "${EXPECT}" "${GITHUB_WORKSPACE}/jfx"
+
+      - name: Run non-file URL probe
+        if: ${{ !cancelled() }}
+        run: bash jfx/.github/ci-only-open-files/run-probe.sh "${GITHUB_WORKSPACE}/jfx/build/sdk" "${RUNNER_TEMP}/open-files-probe"

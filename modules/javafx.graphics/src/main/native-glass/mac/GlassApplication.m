@@ -433,10 +433,8 @@ static NSMutableArray<GlassRunnable*> *deferredRunnables = nil;
     GLASS_CHECK_EXCEPTION(env);
 }
 
-- (void)application:(NSApplication *)theApplication openFiles:(NSArray *)filenames
+- (NSApplicationDelegateReply)notifyOpenFiles:(NSArray *)filenames
 {
-    LOG("GlassApplication:application:openFiles");
-
     GET_MAIN_JENV;
     NSApplicationDelegateReply reply = NSApplicationDelegateReplySuccess;
     NSAutoreleasePool *pool = [[NSAutoreleasePool alloc] init];
@@ -444,7 +442,7 @@ static NSMutableArray<GlassRunnable*> *deferredRunnables = nil;
         NSUInteger count = [filenames count];
         jclass stringClass = [GlassHelper ClassForName:"java.lang.String" withEnv:env];
         if (!stringClass) {
-            return;
+            return NSApplicationDelegateReplyFailure;
         }
         jobjectArray files = (*env)->NewObjectArray(env, (jsize)count, stringClass, NULL);
         GLASS_CHECK_EXCEPTION(env);
@@ -467,7 +465,14 @@ static NSMutableArray<GlassRunnable*> *deferredRunnables = nil;
     [pool drain];
     GLASS_CHECK_EXCEPTION(env);
 
-    [theApplication replyToOpenOrPrint:reply];
+    return reply;
+}
+
+- (void)application:(NSApplication *)theApplication openFiles:(NSArray *)filenames
+{
+    LOG("GlassApplication:application:openFiles");
+
+    [theApplication replyToOpenOrPrint:[self notifyOpenFiles:filenames]];
 }
 
 - (BOOL)application:(NSApplication *)theApplication openFile:(NSString *)filename
@@ -504,7 +509,18 @@ static NSMutableArray<GlassRunnable*> *deferredRunnables = nil;
 
 - (void) application:(NSApplication *)theApplication openURLs:(NSArray<NSURL *> *)urls
 {
+    LOG("GlassApplication:application:openURLs");
+
+    // AppKit delivers document opens here, not to openFiles:, when the delegate implements openURLs:.
+    NSMutableArray<NSString *> *filenames = [NSMutableArray array];
     for (NSURL* url in urls) {
+        if (url.isFileURL) {
+            NSString *path = url.path;
+            if (path != nil) {
+                [filenames addObject:path];
+            }
+            continue;
+        }
          NSDictionary *userInfo = @{
             @"name": @"openURL",
             @"url": url.absoluteString
@@ -514,6 +530,9 @@ static NSMutableArray<GlassRunnable*> *deferredRunnables = nil;
                 postNotificationName:awtEmbeddedEvent
                 object:nil
                 userInfo:userInfo];
+    }
+    if ([filenames count] > 0) {
+        [self notifyOpenFiles:filenames];
     }
 }
 
